@@ -27,6 +27,8 @@ var (
 	ErrSubQueryRequired = errors.New("sub query required")
 	// ErrInvalidData unsupported data
 	ErrInvalidData = errors.New("unsupported data")
+	// ErrInvalidBatchSize indicates that FindInBatches received a non-positive batch size.
+	ErrInvalidBatchSize = errors.New("batch size must be positive")
 	// ErrUnsupportedDriver unsupported driver
 	ErrUnsupportedDriver = errors.New("unsupported driver")
 	// ErrRegistered registered

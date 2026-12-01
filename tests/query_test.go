@@ -14,6 +14,7 @@ import (
 
 	"github.com/ormy-go/ormy"
 	"github.com/ormy-go/ormy/clause"
+	"github.com/ormy-go/ormy/logger"
 	. "github.com/ormy-go/ormy/utils/tests"
 )
 
@@ -314,6 +315,29 @@ func TestFindInBatches(t *testing.T) {
 	DB.Model(&User{}).Where("name = ?", "find_in_batches_new").Count(&count)
 	if count != 6 {
 		t.Errorf("incorrect count after update, expects: %v, got %v", 6, count)
+	}
+}
+
+func TestFindInBatchesRejectsNonPositiveBatchSize(t *testing.T) {
+	for _, batchSize := range []int{0, -1} {
+		t.Run(strconv.Itoa(batchSize), func(t *testing.T) {
+			recorder := logger.Recorder.New()
+			query := DB.Session(&ormy.Session{Logger: recorder}).Where("name = ?", "find_in_batches_invalid_size")
+			var users []User
+			result := query.FindInBatches(&users, batchSize, func(_ *ormy.DB, _ int) error {
+				t.Fatal("callback ran for an invalid batch size")
+				return nil
+			})
+			if result.Error != ormy.ErrInvalidBatchSize {
+				t.Fatalf("expected ErrInvalidBatchSize, got %v", result.Error)
+			}
+			if recorder.SQL != "" || result.RowsAffected != 0 {
+				t.Errorf("unexpected query %q or rows affected %d", recorder.SQL, result.RowsAffected)
+			}
+			if query.Error != nil {
+				t.Errorf("original query was modified: %v", query.Error)
+			}
+		})
 	}
 }
 

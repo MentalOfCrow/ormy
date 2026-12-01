@@ -183,8 +183,15 @@ func (db *DB) Find(dest interface{}, conds ...interface{}) (tx *DB) {
 	return tx.callbacks.Query().Execute(tx)
 }
 
-// FindInBatches finds all records in batches of batchSize
+// FindInBatches finds all records in batches of batchSize.
+// It returns ErrInvalidBatchSize when batchSize is less than 1.
 func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, batch int) error) *DB {
+	if batchSize <= 0 {
+		tx := db.Session(&Session{})
+		tx.AddError(ErrInvalidBatchSize)
+		return tx
+	}
+
 	var (
 		tx = db.Order(clause.OrderByColumn{
 			Column: clause.Column{Table: clause.CurrentTable, Name: clause.PrimaryKey},
