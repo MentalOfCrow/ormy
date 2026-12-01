@@ -796,6 +796,42 @@ func TestGenericsSetUpdate(t *testing.T) {
 	}
 }
 
+type setUpdateHookUser struct {
+	ID   uint
+	Name string
+}
+
+func (setUpdateHookUser) TableName() string { return "users" }
+
+type setUpdateHookCallsKey struct{}
+
+func (*setUpdateHookUser) BeforeUpdate(tx *ormy.DB) error {
+	if calls, ok := tx.Statement.Context.Value(setUpdateHookCallsKey{}).(*int); ok {
+		*calls = *calls + 1
+	}
+	return nil
+}
+
+func TestGenericsSetUpdateWithPointerHook(t *testing.T) {
+	var hookCalls int
+	ctx := context.WithValue(context.Background(), setUpdateHookCallsKey{}, &hookCalls)
+	user := User{Name: "GenericsSetUpdateWithPointerHook"}
+	if err := ormy.G[User](DB).Create(ctx, &user); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	const newName = "GenericsSetUpdateWithPointerHookUpdated"
+	query := ormy.G[setUpdateHookUser](DB).Where("id = ?", user.ID)
+	rows, err := query.Set(clause.Assignment{Column: clause.Column{Name: "name"}, Value: newName}).Update(ctx)
+	if err != nil || rows != 1 || hookCalls != 1 {
+		t.Fatalf("Set Update returned %d rows and %v with %d hook calls, want 1 row and 1 hook call", rows, err, hookCalls)
+	}
+	updated, err := query.First(ctx)
+	if err != nil || updated.Name != newName {
+		t.Fatalf("read updated user: name = %q, err = %v", updated.Name, err)
+	}
+}
+
 func TestGenericsGroupHaving(t *testing.T) {
 	ctx := context.Background()
 

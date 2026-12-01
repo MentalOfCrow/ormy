@@ -712,8 +712,7 @@ func (s setCreateOrUpdateG[T]) Update(ctx context.Context) (rowsAffected int, er
 
 	// Execute assignment operations
 	if len(s.assigns) > 0 {
-		var r T
-		res := s.c.g.apply(ctx).Model(r).Clauses(clause.Set(s.assigns)).Updates(map[string]interface{}{})
+		res := s.c.g.apply(ctx).Model(new(T)).Clauses(clause.Set(s.assigns)).Updates(map[string]interface{}{})
 		return int(res.RowsAffected), res.Error
 	}
 
