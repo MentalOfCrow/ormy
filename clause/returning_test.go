@@ -50,3 +50,28 @@ func TestReturning(t *testing.T) {
 		})
 	}
 }
+
+// Two clauses merged onto the same base must not share a backing array.
+func TestReturningMergeDoesNotAliasBase(t *testing.T) {
+	base := make([]clause.Column, 1, 4)
+	base[0] = clause.PrimaryColumn
+
+	merge := func(extra clause.Column) clause.Returning {
+		c := clause.Clause{Expression: clause.Returning{Columns: base}}
+		clause.Returning{Columns: []clause.Column{extra}}.MergeClause(&c)
+		return c.Expression.(clause.Returning)
+	}
+
+	a := merge(clause.Column{Name: "name"})
+	b := merge(clause.Column{Name: "age"})
+
+	if len(a.Columns) != 2 || a.Columns[1].Name != "name" {
+		t.Errorf("first merge was overwritten by the second: %v", a.Columns)
+	}
+	if len(b.Columns) != 2 || b.Columns[1].Name != "age" {
+		t.Errorf("unexpected second merge: %v", b.Columns)
+	}
+	if len(base) != 1 || base[:2][1].Name != "" {
+		t.Errorf("base slice was modified: %v", base[:2])
+	}
+}

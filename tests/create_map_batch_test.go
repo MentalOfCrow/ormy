@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -180,8 +181,8 @@ func TestScanMapSliceReplacesPreviousResults(t *testing.T) {
 }
 
 func TestCreateInBatchesFromMapOnConflictDoNothing(t *testing.T) {
-	if name := DB.Dialector.Name(); name != "postgres" && name != "sqlite" {
-		t.Skip("needs RETURNING; other dialects fill IDs from LastInsertId")
+	if DB.Name() == "sqlserver" {
+		t.Skip("sqlserver inserts explicit IDs into an IDENTITY column through its own path")
 	}
 	type ConflictMapUser struct {
 		ID   uint
@@ -210,5 +211,59 @@ func TestCreateInBatchesFromMapOnConflictDoNothing(t *testing.T) {
 	DB.Order("id").Find(&users)
 	if len(users) != 2 || users[0].Name != "existing" || users[1].ID != 5 {
 		t.Errorf("unexpected rows in the table: %v", users)
+	}
+}
+
+// Without RETURNING the IDs come from LastInsertId plus an offset per row, and with RETURNING the
+// database leaves the skipped row out. Either way nothing says which row was skipped, so a row may
+// stay without its ID, but must never get the ID of another row.
+func TestCreateInBatchesSkippedRowIDs(t *testing.T) {
+	if DB.Name() == "sqlserver" {
+		t.Skip("sqlserver can't skip a conflict on a non-primary unique key and returns an error")
+	}
+	skips := map[string]clause.Expression{"on conflict do nothing": clause.OnConflict{DoNothing: true}}
+	if DB.Name() == "mysql" {
+		skips["insert ignore"] = clause.Insert{Modifier: "IGNORE"}
+	}
+
+	for name, skip := range skips {
+		t.Run(name, func(t *testing.T) {
+			if err := errors.Join(DB.Migrator().DropTable(&SkippedRowUser{}), DB.AutoMigrate(&SkippedRowUser{})); err != nil {
+				t.Fatalf("failed to recreate the table, got error %v", err)
+			}
+			if err := DB.Create(&SkippedRowUser{Name: "existing"}).Error; err != nil {
+				t.Fatalf("failed to create the existing row, got error %v", err)
+			}
+
+			users := []SkippedRowUser{{Name: "existing"}, {Name: "new"}}
+			rows := []map[string]interface{}{{"name": "existing"}, {"name": "newer"}}
+			err := errors.Join(
+				DB.Clauses(skip).Create(&users).Error,
+				DB.Model(&SkippedRowUser{}).Clauses(skip).Create(&rows).Error,
+			)
+			if err != nil {
+				t.Fatalf("create failed, got error %v", err)
+			}
+			for _, user := range users {
+				checkOwnID(t, user.Name, user.ID)
+			}
+			for _, row := range rows {
+				checkOwnID(t, fmt.Sprint(row["name"]), row["id"])
+			}
+		})
+	}
+}
+
+type SkippedRowUser struct {
+	ID   uint
+	Name string `gorm:"size:64;uniqueIndex"`
+}
+
+// checkOwnID fails when a row got an ID that belongs to another row. A missing ID is fine.
+func checkOwnID(t *testing.T, name string, id interface{}) {
+	t.Helper()
+	var stored SkippedRowUser
+	if id != nil && fmt.Sprint(id) != "0" && (DB.First(&stored, id).Error != nil || stored.Name != name) {
+		t.Errorf("%q got ID %v, which belongs to %q", name, id, stored.Name)
 	}
 }

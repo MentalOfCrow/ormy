@@ -291,6 +291,47 @@ func TestFindOrInitialize(t *testing.T) {
 	}
 }
 
+// TestFirstOrCreateAssignSteps checks that Assign(ormy.Expr(...)) writes the
+// database-computed value back into the dest struct, after a plain Assign and
+// with an explicit RETURNING clause (ormy-go/ormy#38, go-gorm/gorm#7589).
+func TestFirstOrCreateAssignSteps(t *testing.T) {
+	name := "first_or_create_assign_steps"
+	if err := DB.Unscoped().Where("name = ?", name).Delete(&User{}).Error; err != nil {
+		t.Fatalf("failed to clear earlier runs: %v", err)
+	}
+	var created User
+	if err := DB.Where(&User{Name: name}).Attrs("age", 18).FirstOrCreate(&created).Error; err != nil {
+		t.Fatalf("failed to FirstOrCreate seed user: %v", err)
+	}
+	if created.Age != 18 {
+		t.Fatalf("expected seeded user age=18, got age=%d", created.Age)
+	}
+
+	var update19 User
+	if err := DB.Where("name = ?", name).Assign("age", 19).FirstOrCreate(&update19).Error; err != nil {
+		t.Fatalf("failed Assign absolute age: %v", err)
+	}
+	AssertEqual(t, update19.Age, 19)
+
+	var update20 User
+	if err := DB.Where("name = ?", name).Assign("age", ormy.Expr("age + ?", 1)).FirstOrCreate(&update20).Error; err != nil {
+		t.Fatalf("failed Assign Expr age: %v", err)
+	}
+
+	var fromDB User
+	if err := DB.Where("name = ?", name).First(&fromDB).Error; err != nil {
+		t.Fatalf("failed to reload user: %v", err)
+	}
+	AssertEqual(t, fromDB.Age, 20)
+	AssertEqual(t, update20.Age, 20)
+
+	var update25 User
+	if err := DB.Clauses(clause.Returning{}).Where("name = ?", name).Assign("age", ormy.Expr("age + ?", 5)).FirstOrCreate(&update25).Error; err != nil {
+		t.Fatalf("failed Assign Expr with explicit Returning: %v", err)
+	}
+	AssertEqual(t, update25.Age, 25)
+}
+
 func TestFindOrCreate(t *testing.T) {
 	var user1, user2, user3, user4, user5, user6, user7, user8 User
 	if err := DB.Where(&User{Name: "find or create", Age: 33}).FirstOrCreate(&user1).Error; err != nil {

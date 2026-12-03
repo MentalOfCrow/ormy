@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"sync"
@@ -136,21 +138,97 @@ func prepareValues(values []interface{}, db *DB, columnTypes []*sql.ColumnType, 
 	}
 }
 
-// mapHasAnyValue reports whether an input map already holds a non-zero value for one of the
-// returned columns, keyed by column name or by field name.
-func mapHasAnyValue(db *DB, mapValue map[string]interface{}, columns []string) bool {
-	for _, column := range columns {
-		value, ok := mapValue[column]
-		if !ok && db.Statement.Schema != nil {
-			if field := db.Statement.Schema.LookUpField(column); field != nil {
-				value, ok = mapValue[field.Name]
-			}
-		}
-		if ok && value != nil && !reflect.ValueOf(value).IsZero() {
-			return true
+// matchReturned says which input row each row returned under ON CONFLICT DO NOTHING belongs to, or -1.
+// The database leaves skipped rows out and nothing says which, and a MERGE may return rows in any
+// order, so a returned key goes to the input that carries it. The other rows go in order to the
+// inputs without a key when the counts agree, or to all inputs in order when no key came back and
+// no row was skipped.
+func matchReturned(inputKeys, returnedKeys []string) []int {
+	at := make([]int, len(returnedKeys))
+	byKey := make(map[string]int, len(inputKeys))
+	var keyless, rest []int
+	for i, key := range inputKeys {
+		if key == "" {
+			keyless = append(keyless, i)
+		} else {
+			byKey[key] = i
 		}
 	}
-	return false
+	for j, key := range returnedKeys {
+		if i, ok := byKey[key]; ok {
+			at[j] = i
+		} else {
+			at[j] = -1
+			rest = append(rest, j)
+		}
+	}
+	switch {
+	case len(rest) == len(keyless):
+		for n, j := range rest {
+			at[j] = keyless[n]
+		}
+	case len(rest) == len(returnedKeys) && len(returnedKeys) == len(inputKeys):
+		for j := range at {
+			at[j] = j
+		}
+	}
+	return at
+}
+
+// rowKey turns a primary key value into a string to compare rows by, or "" when it is empty.
+func rowKey(value interface{}) string {
+	rv := reflect.Indirect(reflect.ValueOf(value))
+	if !rv.IsValid() || rv.IsZero() {
+		return ""
+	}
+	return fmt.Sprint(rv.Interface())
+}
+
+// mapKey reads a map's primary key by column or field name.
+func mapKey(mapValue map[string]interface{}, pk *schema.Field) string {
+	if pk == nil {
+		return ""
+	}
+	value, ok := mapValue[pk.DBName]
+	if !ok {
+		value = mapValue[pk.Name]
+	}
+	return rowKey(value)
+}
+
+// scanReturnedStructs reads every row RETURNING gave for an insert with ON CONFLICT DO NOTHING,
+// then copies each into the input row matchReturned picks.
+func (db *DB) scanReturnedStructs(rows Rows, inputs reflect.Value, elemType reflect.Type, values []interface{}, fields []*schema.Field, pk *schema.Field, initialized bool) {
+	var returned []reflect.Value
+	for initialized || rows.Next() {
+		initialized = false
+		elem := reflect.New(elemType)
+		db.scanIntoStruct(rows, elem, values, fields, nil, nil)
+		returned = append(returned, elem)
+	}
+	key := func(elem reflect.Value) string {
+		if pk == nil {
+			return ""
+		}
+		value, _ := pk.ValueOf(db.Statement.Context, elem)
+		return rowKey(value)
+	}
+	inputKeys := make([]string, inputs.Len())
+	for i := range inputKeys {
+		inputKeys[i] = key(inputs.Index(i))
+	}
+	returnedKeys := make([]string, len(returned))
+	for j, elem := range returned {
+		returnedKeys[j] = key(elem)
+	}
+	for j, i := range matchReturned(inputKeys, returnedKeys) {
+		for _, field := range fields {
+			if i >= 0 && field != nil {
+				value, _ := field.ValueOf(db.Statement.Context, returned[j])
+				db.AddError(field.Set(db.Statement.Context, inputs.Index(i), value))
+			}
+		}
+	}
 }
 
 func scanIntoMap(mapValue map[string]interface{}, values []interface{}, columns []string) {
@@ -168,7 +246,8 @@ func scanIntoMap(mapValue map[string]interface{}, values []interface{}, columns 
 	}
 }
 
-func (db *DB) scanIntoStruct(rows Rows, reflectValue reflect.Value, values []interface{}, fields []*schema.Field, joinFields [][]*schema.Field) {
+//nolint:cyclop // inherited from gorm, splitting it is tracked in #17
+func (db *DB) scanIntoStruct(rows Rows, reflectValue reflect.Value, values []interface{}, fields []*schema.Field, joinFields [][]*schema.Field, repeated []bool) {
 	for idx, field := range fields {
 		if field != nil {
 			values[idx] = field.NewValuePool.Get()
@@ -187,6 +266,15 @@ func (db *DB) scanIntoStruct(rows Rows, reflectValue reflect.Value, values []int
 	for idx, field := range fields {
 		if field == nil {
 			continue
+		}
+
+		// A NULL in a column that repeats an earlier one, such as the right side of a LEFT JOIN with
+		// SELECT *, must not wipe the value the earlier column set.
+		if len(repeated) > 0 && repeated[idx] {
+			if value := reflect.ValueOf(values[idx]).Elem(); value.Kind() == reflect.Pointer && value.IsNil() {
+				field.NewValuePool.Put(values[idx])
+				continue
+			}
 		}
 
 		if len(joinFields) == 0 || len(joinFields[idx]) == 0 {
@@ -285,7 +373,8 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 		if !update {
 			*dest = (*dest)[:0] // a new result replaces the slice, as for struct slices
 		}
-		next := 0 // with ScanUpdate, the input map the next returned row belongs to
+		next := 0                             // with ScanUpdate, the input map the next returned row belongs to
+		var returned []map[string]interface{} // with DO NOTHING, matched to the input maps once all are read
 		for initialized || rows.Next() {
 			prepareValues(values, db, columnTypes, columns)
 
@@ -293,17 +382,15 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 			db.RowsAffected++
 			db.AddError(scanRow(rows, values...))
 
-			// ScanUpdate (RETURNING after an insert) fills in the map the row came from. With ON
-			// CONFLICT DO NOTHING the database leaves out conflicting rows, so skip maps that
-			// already hold a returned column, as the struct branch does with its fields.
+			// ScanUpdate (RETURNING after an insert) fills in the map the row came from.
 			var mapValue map[string]interface{}
-			for update && onConflictDonothing && next < len(*dest) && mapHasAnyValue(db, (*dest)[next], columns) {
-				next++
-			}
 			switch {
 			case !update:
 				mapValue = map[string]interface{}{}
 				*dest = append(*dest, mapValue)
+			case onConflictDonothing:
+				mapValue = map[string]interface{}{}
+				returned = append(returned, mapValue)
 			case next < len(*dest):
 				if mapValue = (*dest)[next]; mapValue == nil {
 					mapValue = map[string]interface{}{}
@@ -315,6 +402,27 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 				continue
 			}
 			scanIntoMap(mapValue, values, columns)
+		}
+		if len(returned) > 0 {
+			var pk *schema.Field
+			if db.Statement.Schema != nil {
+				pk = db.Statement.Schema.PrioritizedPrimaryField
+			}
+			inputKeys := make([]string, len(*dest))
+			for i, mapValue := range *dest {
+				inputKeys[i] = mapKey(mapValue, pk)
+			}
+			returnedKeys := make([]string, len(returned))
+			for j, mapValue := range returned {
+				returnedKeys[j] = mapKey(mapValue, pk)
+			}
+			for j, i := range matchReturned(inputKeys, returnedKeys) {
+				if i >= 0 && (*dest)[i] == nil {
+					(*dest)[i] = returned[j]
+				} else if i >= 0 {
+					maps.Copy((*dest)[i], returned[j])
+				}
+			}
 		}
 	case *int, *int8, *int16, *int32, *int64,
 		*uint, *uint8, *uint16, *uint32, *uint64, *uintptr,
@@ -331,6 +439,7 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 		var (
 			fields       = make([]*schema.Field, len(columns))
 			joinFields   [][]*schema.Field
+			repeated     []bool // columns that share a field with an earlier column
 			sch          = db.Statement.Schema
 			reflectValue = db.Statement.ReflectValue
 		)
@@ -371,15 +480,23 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 						fields[idx] = field
 						if count, ok := matchedFieldCount[column]; ok {
 							// handle duplicate fields
+							shared := true
 							for _, selectField := range sch.Fields {
 								if selectField.DBName == column && selectField.Readable {
 									if count == 0 {
 										matchedFieldCount[column]++
 										fields[idx] = selectField
+										shared = false
 										break
 									}
 									count--
 								}
+							}
+							if shared {
+								if repeated == nil {
+									repeated = make([]bool, len(columns))
+								}
+								repeated[idx] = true
 							}
 						} else {
 							matchedFieldCount[column] = 1
@@ -447,8 +564,16 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 				}
 			}
 
+			if update && onConflictDonothing {
+				var pk *schema.Field
+				if sch != nil {
+					pk = sch.PrioritizedPrimaryField
+				}
+				db.scanReturnedStructs(rows, reflectValue, reflectValueType, values, fields, pk, initialized)
+				break
+			}
+
 			for initialized || rows.Next() {
-			BEGIN:
 				initialized = false
 
 				if update {
@@ -456,19 +581,11 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 						return
 					}
 					elem = reflectValue.Index(int(db.RowsAffected))
-					if onConflictDonothing {
-						for _, field := range fields {
-							if _, ok := field.ValueOf(db.Statement.Context, elem); !ok {
-								db.RowsAffected++
-								goto BEGIN
-							}
-						}
-					}
 				} else {
 					elem = reflect.New(reflectValueType)
 				}
 
-				db.scanIntoStruct(rows, elem, values, fields, joinFields)
+				db.scanIntoStruct(rows, elem, values, fields, joinFields, repeated)
 
 				if !update {
 					if !isPtr {
@@ -492,7 +609,7 @@ func Scan(rows Rows, db *DB, mode ScanMode) {
 				if mode == ScanInitialized && reflectValue.Kind() == reflect.Struct {
 					db.Statement.ReflectValue.Set(reflect.Zero(reflectValue.Type()))
 				}
-				db.scanIntoStruct(rows, reflectValue, values, fields, joinFields)
+				db.scanIntoStruct(rows, reflectValue, values, fields, joinFields, repeated)
 			}
 		default:
 			db.AddError(scanRow(rows, dest))
