@@ -246,12 +246,32 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 
 		// Optimize for-break
 		resultsValue := reflect.Indirect(reflect.ValueOf(dest))
-		if result.Statement.Schema.PrioritizedPrimaryField == nil {
+		primaryField := result.Statement.Schema.PrioritizedPrimaryField
+		if primaryField == nil {
 			tx.AddError(ErrPrimaryKeyRequired)
 			break
 		}
 
-		primaryValue, zero := result.Statement.Schema.PrioritizedPrimaryField.ValueOf(tx.Statement.Context, resultsValue.Index(resultsValue.Len()-1))
+		lastValue := resultsValue.Index(resultsValue.Len() - 1)
+		// With Model(&A{}).FindInBatches(&[]B{}), the primary field belongs to A, and its
+		// index does not fit B: find the field with the same column name in B instead.
+		if elemType := reflect.Indirect(lastValue).Type(); elemType != result.Statement.Schema.ModelType {
+			if elemType.Kind() != reflect.Struct {
+				tx.AddError(ErrPrimaryKeyRequired)
+				break
+			}
+			destSchema, err := schema.Parse(reflect.New(elemType).Interface(), tx.cacheStore, tx.NamingStrategy)
+			if err != nil {
+				tx.AddError(err)
+				break
+			}
+			if primaryField = destSchema.LookUpField(primaryField.DBName); primaryField == nil {
+				tx.AddError(ErrPrimaryKeyRequired)
+				break
+			}
+		}
+
+		primaryValue, zero := primaryField.ValueOf(tx.Statement.Context, lastValue)
 		if zero {
 			tx.AddError(ErrPrimaryKeyRequired)
 			break
