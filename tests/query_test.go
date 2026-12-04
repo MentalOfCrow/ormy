@@ -3,6 +3,7 @@ package tests_test
 import (
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -339,6 +340,72 @@ func TestFindInBatchesRejectsNonPositiveBatchSize(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFindInBatchesIntoDifferentDestType(t *testing.T) {
+	users := []User{
+		*GetUser("find_in_batches_dest_type", Config{}),
+		*GetUser("find_in_batches_dest_type", Config{}),
+		*GetUser("find_in_batches_dest_type", Config{}),
+		*GetUser("find_in_batches_dest_type", Config{}),
+		*GetUser("find_in_batches_dest_type", Config{}),
+	}
+	DB.Create(&users)
+
+	// The primary key of User sits inside the embedded ormy.Model, but here it is a top-level
+	// field, so the field index taken from the User schema does not fit this type.
+	type userRow struct {
+		ID   uint
+		Name string
+	}
+
+	t.Run("struct", func(t *testing.T) {
+		var (
+			rows []userRow
+			ids  []uint
+		)
+		result := DB.Model(&User{}).Where("name = ?", users[0].Name).FindInBatches(&rows, 2, func(tx *ormy.DB, batch int) error {
+			for _, row := range rows {
+				ids = append(ids, row.ID)
+			}
+			return nil
+		})
+		if result.Error != nil || result.RowsAffected != 5 {
+			t.Fatalf("failed to batch find, got error %v, rows affected: %v", result.Error, result.RowsAffected)
+		}
+		for i, user := range users {
+			if i >= len(ids) || ids[i] != user.ID {
+				t.Fatalf("expected ids of %v, got %v", users, ids)
+			}
+		}
+	})
+
+	t.Run("pointer", func(t *testing.T) {
+		var (
+			rows  []*userRow
+			count int
+		)
+		result := DB.Model(&User{}).Where("name = ?", users[0].Name).FindInBatches(&rows, 2, func(tx *ormy.DB, batch int) error {
+			count += len(rows)
+			return nil
+		})
+		if result.Error != nil || result.RowsAffected != 5 || count != 5 {
+			t.Fatalf("failed to batch find, got error %v, rows affected: %v, rows seen: %v", result.Error, result.RowsAffected, count)
+		}
+	})
+
+	t.Run("without primary key", func(t *testing.T) {
+		type nameOnly struct {
+			Name string
+		}
+		var rows []nameOnly
+		result := DB.Model(&User{}).Where("name = ?", users[0].Name).FindInBatches(&rows, 2, func(tx *ormy.DB, batch int) error {
+			return nil
+		})
+		if !errors.Is(result.Error, ormy.ErrPrimaryKeyRequired) {
+			t.Fatalf("expected ErrPrimaryKeyRequired, got %v", result.Error)
+		}
+	})
 }
 
 func TestFindInBatchesWithOffsetLimit(t *testing.T) {
