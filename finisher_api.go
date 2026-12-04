@@ -192,10 +192,20 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 		return tx
 	}
 
+	// A composite primary key has no prioritized field: order and page on all of its columns.
+	compositeKeys := findInBatchesCompositeKeys(db, dest)
+	orderBy := clause.OrderBy{Columns: []clause.OrderByColumn{{
+		Column: clause.Column{Table: clause.CurrentTable, Name: clause.PrimaryKey},
+	}}}
+	if compositeKeys != nil {
+		orderBy.Columns = make([]clause.OrderByColumn, len(compositeKeys))
+		for i, field := range compositeKeys {
+			orderBy.Columns[i] = clause.OrderByColumn{Column: clause.Column{Table: clause.CurrentTable, Name: field.DBName}}
+		}
+	}
+
 	var (
-		tx = db.Order(clause.OrderByColumn{
-			Column: clause.Column{Table: clause.CurrentTable, Name: clause.PrimaryKey},
-		}).Session(&Session{})
+		tx           = db.Order(orderBy).Session(&Session{})
 		queryDB      = tx
 		rowsAffected int64
 		batch        int
@@ -246,6 +256,16 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 
 		// Optimize for-break
 		resultsValue := reflect.Indirect(reflect.ValueOf(dest))
+		if compositeKeys != nil {
+			after, ok := afterCompositeKeys(tx.Statement.Context, compositeKeys, resultsValue.Index(resultsValue.Len()-1))
+			if !ok {
+				tx.AddError(ErrPrimaryKeyRequired)
+				break
+			}
+			queryDB = tx.Clauses(after)
+			continue
+		}
+
 		if result.Statement.Schema.PrioritizedPrimaryField == nil {
 			tx.AddError(ErrPrimaryKeyRequired)
 			break
@@ -261,6 +281,49 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 
 	tx.RowsAffected = rowsAffected
 	return tx
+}
+
+// findInBatchesCompositeKeys returns the primary fields of the batched model when it has more than one
+// and none of them is prioritized, and nil otherwise.
+func findInBatchesCompositeKeys(db *DB, dest interface{}) []*schema.Field {
+	model := db.Statement.Model
+	if model == nil {
+		model = dest
+	}
+	sch, err := schema.Parse(model, db.cacheStore, db.NamingStrategy)
+	if err != nil || sch.PrioritizedPrimaryField != nil || len(sch.PrimaryFields) < 2 {
+		return nil
+	}
+	return sch.PrimaryFields
+}
+
+// afterCompositeKeys builds the condition for rows that sort after value on keys:
+// (k1 > v1) OR (k1 = v1 AND k2 > v2) OR ... It is written out instead of as a row value
+// comparison, which not every database supports. It reports false when every key of value is zero.
+func afterCompositeKeys(ctx context.Context, keys []*schema.Field, value reflect.Value) (clause.Expression, bool) {
+	var (
+		values  = make([]interface{}, len(keys))
+		allZero = true
+	)
+	for i, field := range keys {
+		v, zero := field.ValueOf(ctx, value)
+		values[i] = v
+		allZero = allZero && zero
+	}
+	if allZero {
+		return nil, false
+	}
+
+	ors := make([]clause.Expression, len(keys))
+	for i, field := range keys {
+		ands := make([]clause.Expression, 0, i+1)
+		for j := 0; j < i; j++ {
+			ands = append(ands, clause.Eq{Column: clause.Column{Table: clause.CurrentTable, Name: keys[j].DBName}, Value: values[j]})
+		}
+		ands = append(ands, clause.Gt{Column: clause.Column{Table: clause.CurrentTable, Name: field.DBName}, Value: values[i]})
+		ors[i] = clause.And(ands...)
+	}
+	return clause.Or(ors...), true
 }
 
 func (db *DB) assignInterfacesToValue(values ...interface{}) {

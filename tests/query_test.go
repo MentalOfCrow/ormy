@@ -341,6 +341,73 @@ func TestFindInBatchesRejectsNonPositiveBatchSize(t *testing.T) {
 	}
 }
 
+func TestFindInBatchesWithCompositePrimaryKey(t *testing.T) {
+	type BatchLine struct {
+		OrderID uint `gorm:"primaryKey;autoIncrement:false"`
+		LineNo  uint `gorm:"primaryKey;autoIncrement:false"`
+		Item    string
+	}
+
+	DB.Migrator().DropTable(&BatchLine{})
+	if err := DB.AutoMigrate(&BatchLine{}); err != nil {
+		t.Fatalf("failed to migrate, got %v", err)
+	}
+
+	// Rows share OrderID values, so paging on OrderID alone would skip or repeat lines.
+	lines := []BatchLine{
+		{OrderID: 2, LineNo: 1, Item: "c"},
+		{OrderID: 1, LineNo: 2, Item: "b"},
+		{OrderID: 1, LineNo: 1, Item: "a"},
+		{OrderID: 2, LineNo: 3, Item: "e"},
+		{OrderID: 3, LineNo: 1, Item: "f"},
+		{OrderID: 2, LineNo: 2, Item: "d"},
+		{OrderID: 3, LineNo: 2, Item: "g"},
+	}
+	if err := DB.Create(&lines).Error; err != nil {
+		t.Fatalf("failed to create lines, got %v", err)
+	}
+
+	for _, batchSize := range []int{1, 2, 3, 10} {
+		t.Run(strconv.Itoa(batchSize), func(t *testing.T) {
+			var (
+				batch []BatchLine
+				items []string
+			)
+			result := DB.FindInBatches(&batch, batchSize, func(tx *ormy.DB, _ int) error {
+				for _, line := range batch {
+					items = append(items, line.Item)
+				}
+				return nil
+			})
+			if result.Error != nil || result.RowsAffected != int64(len(lines)) {
+				t.Fatalf("failed to batch find, got error %v, rows affected: %v", result.Error, result.RowsAffected)
+			}
+			if got := strings.Join(items, ""); got != "abcdefg" {
+				t.Errorf("expected lines in primary key order abcdefg, got %v", got)
+			}
+		})
+	}
+
+	t.Run("with conditions", func(t *testing.T) {
+		var (
+			batch []BatchLine
+			items []string
+		)
+		result := DB.Where("item <> ?", "d").FindInBatches(&batch, 2, func(tx *ormy.DB, _ int) error {
+			for _, line := range batch {
+				items = append(items, line.Item)
+			}
+			return nil
+		})
+		if result.Error != nil || result.RowsAffected != 6 {
+			t.Fatalf("failed to batch find, got error %v, rows affected: %v", result.Error, result.RowsAffected)
+		}
+		if got := strings.Join(items, ""); got != "abcefg" {
+			t.Errorf("expected lines in primary key order abcefg, got %v", got)
+		}
+	})
+}
+
 func TestFindInBatchesWithOffsetLimit(t *testing.T) {
 	users := []User{
 		*GetUser("find_in_batches_with_offset_limit", Config{}),
