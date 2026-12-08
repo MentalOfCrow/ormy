@@ -1499,3 +1499,38 @@ func TestQueryScanToArray(t *testing.T) {
 		t.Error("users[1] should be empty")
 	}
 }
+
+func TestNotWithEmptyTypedListExcludesNullRows(t *testing.T) {
+	type EmptyNegationItem struct {
+		ID  int
+		Qty *int64
+	}
+
+	if err := DB.AutoMigrate(&EmptyNegationItem{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := DB.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+
+	one, two := int64(1), int64(2)
+	items := []EmptyNegationItem{{Qty: &one}, {Qty: nil}, {Qty: &two}}
+	if err := tx.Create(&items).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	var got []int
+	err := tx.Model(&EmptyNegationItem{}).
+		Where("id IN ?", []int{items[0].ID, items[1].ID, items[2].ID}).
+		Not("qty", []int64{}).
+		Order("id").
+		Pluck("id", &got).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{items[0].ID, items[2].ID}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("IDs = %v, want %v", got, want)
+	}
+}

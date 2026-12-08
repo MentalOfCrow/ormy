@@ -245,3 +245,48 @@ func TestExpression(t *testing.T) {
 		}
 	}
 }
+
+func TestNotWithEmptyTypedList(t *testing.T) {
+	type item struct {
+		Qty *int64
+	}
+
+	empty := []int64{}
+	var nilList []int64
+	cases := []struct {
+		name  string
+		query interface{}
+		args  []interface{}
+		where string
+		vars  []interface{}
+	}{
+		{"column", "qty", []interface{}{empty}, "`qty` IS NOT NULL", nil},
+		{"negated Eq", clause.Eq{Column: "qty", Value: empty}, nil, "`qty` IS NOT NULL", nil},
+		{"explicit Neq", clause.Neq{Column: "qty", Value: empty}, nil, "`qty` IS NOT NULL", nil},
+		{"nil typed list", "qty", []interface{}{nilList}, "`qty` IS NOT NULL", nil},
+		{"map control", map[string]interface{}{"qty": empty}, nil, "`items`.`qty` IS NOT NULL", nil},
+		{"nonempty control", "qty", []interface{}{[]int64{1, 2}}, "`qty` NOT IN (?,?)", []interface{}{int64(1), int64(2)}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var rows []item
+			query := db.Session(&ormy.Session{DryRun: true})
+			if expr, ok := tc.query.(clause.Neq); ok {
+				query = query.Where(expr)
+			} else {
+				query = query.Not(tc.query, tc.args...)
+			}
+			tx := query.Find(&rows)
+			if tx.Error != nil {
+				t.Fatal(tx.Error)
+			}
+			if got, want := tx.Statement.SQL.String(), "SELECT * FROM `items` WHERE "+tc.where; got != want {
+				t.Errorf("SQL = %q, want %q", got, want)
+			}
+			if !reflect.DeepEqual(tx.Statement.Vars, tc.vars) {
+				t.Errorf("vars = %#v, want %#v", tx.Statement.Vars, tc.vars)
+			}
+		})
+	}
+}
