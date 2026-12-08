@@ -529,3 +529,34 @@ func TestTransactionKeepsErrorWhenContextCanceledDuringWrite(t *testing.T) {
 		t.Fatalf("expected error to wrap context.Canceled, got %v", err)
 	}
 }
+
+// A scope that returns a new session (gorm#7592) still runs its write in a default transaction that is
+// committed: before, the commit couldn't find the transaction it had started, and its connection stayed in use.
+func TestDefaultTransactionWithSessionInScope(t *testing.T) {
+	sqlDB, err := DB.DB()
+	if err != nil {
+		t.Fatalf("failed to get the sql.DB, got error %v", err)
+	}
+	inSession := func(db *ormy.DB) *ormy.DB { return db.Session(&ormy.Session{}) }
+
+	user := *GetUser("transaction_session_in_scope", Config{})
+	if err := DB.Scopes(inSession).Create(&user).Error; err != nil {
+		t.Fatalf("create failed, got error %v", err)
+	}
+	if inUse := sqlDB.Stats().InUse; inUse != 0 {
+		t.Errorf("%d connections still in use after the create: its transaction was left open", inUse)
+	}
+	if err := DB.First(&User{}, user.ID).Error; err != nil {
+		t.Errorf("the created user can't be read back, got error %v", err)
+	}
+
+	if err := DB.Scopes(inSession).Delete(&user).Error; err != nil {
+		t.Fatalf("delete failed, got error %v", err)
+	}
+	if inUse := sqlDB.Stats().InUse; inUse != 0 {
+		t.Errorf("%d connections still in use after the delete: its transaction was left open", inUse)
+	}
+	if err := DB.First(&User{}, user.ID).Error; !errors.Is(err, ormy.ErrRecordNotFound) {
+		t.Errorf("the deleted user can still be read, got error %v", err)
+	}
+}

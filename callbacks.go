@@ -79,6 +79,12 @@ func (p *processor) Execute(db *DB) *DB {
 	for len(db.Statement.scopes) > 0 {
 		db = db.executeScopes()
 	}
+	// A scope can return a new session (db.Session(...)), whose every InstanceSet and InstanceGet would act on a
+	// fresh copy of the statement: the callbacks would lose what they share, such as the default transaction they
+	// started, which then was never committed and kept its connection.
+	if db.clone > 0 {
+		db = db.getInstance()
+	}
 
 	var (
 		curTime           = time.Now()
