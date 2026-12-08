@@ -207,7 +207,7 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 	if c, ok := tx.Statement.Clauses["WHERE"]; ok {
 		if where, ok := c.Expression.(clause.Where); ok && hasOrConditions(where.Exprs) {
 			grouped := tx.getInstance()
-			c.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions{Exprs: where.Exprs}}}
+			c.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions(where)}}
 			grouped.Statement.Clauses["WHERE"] = c
 			tx = grouped.Session(&Session{})
 			queryDB = tx
