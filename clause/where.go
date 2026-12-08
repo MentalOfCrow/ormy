@@ -190,7 +190,7 @@ func (not NotConditions) Build(builder Builder) {
 				builder.WriteString("NOT ")
 				wrapInParentheses := hasAndOr(c)
 				if wrapInParentheses {
-					builder.WriteByte('(')
+					_ = builder.WriteByte('(')
 				}
 
 				c.Build(builder)
