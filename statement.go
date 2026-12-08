@@ -291,13 +291,13 @@ func (stmt *Statement) AddConditions(exprs ...clause.Expression) {
 			if len(where.Exprs) == 1 {
 				if or, ok := where.Exprs[0].(clause.OrConditions); ok {
 					// A lone Or(b) is the whole condition: b.
-					c.Expression = clause.Where{Exprs: or.Exprs}
+					c.Expression = clause.Where(or)
 					stmt.Clauses["WHERE"] = c
 				}
 			}
 			for _, expr := range where.Exprs {
 				if _, ok := expr.(clause.OrConditions); ok && len(where.Exprs) > 1 {
-					c.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions{Exprs: where.Exprs}}}
+					c.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions(where)}}
 					stmt.Clauses["WHERE"] = c
 					break
 				}
