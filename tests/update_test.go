@@ -1050,12 +1050,18 @@ func TestUpdatesZeroModelReturning(t *testing.T) {
 
 // An update from a map writes the map's columns, not the associations loaded in the model (gorm#7599): a pet
 // deleted since the user was loaded must not be inserted again. Selecting the associations still saves them.
+// The pet is counted by owner and name, not by ID: SQL Server inserts it again under a new identity value.
 func TestUpdateFromMapLeavesLoadedAssociations(t *testing.T) {
 	user := *GetUser("update_map_associations", Config{Pets: 2})
 	if err := DB.Create(&user).Error; err != nil {
 		t.Fatalf("failed to create the user, got error %v", err)
 	}
-	deleted := user.Pets[0].ID
+	deleted := user.Pets[0].Name
+	countDeleted := func() int64 {
+		var count int64
+		DB.Unscoped().Model(&Pet{}).Where("user_id = ? AND name = ?", user.ID, deleted).Count(&count)
+		return count
+	}
 
 	updates := map[string]func() error{
 		"Update":        func() error { return DB.Model(&user).Update("age", 30).Error },
@@ -1065,15 +1071,14 @@ func TestUpdateFromMapLeavesLoadedAssociations(t *testing.T) {
 	}
 	for name, update := range updates {
 		t.Run(name, func(t *testing.T) {
-			if err := DB.Unscoped().Delete(&Pet{}, deleted).Error; err != nil {
+			err := DB.Unscoped().Where("user_id = ? AND name = ?", user.ID, deleted).Delete(&Pet{}).Error
+			if err != nil {
 				t.Fatalf("failed to delete the pet, got error %v", err)
 			}
 			if err := update(); err != nil {
 				t.Fatalf("update failed, got error %v", err)
 			}
-			var count int64
-			DB.Unscoped().Model(&Pet{}).Where("id = ?", deleted).Count(&count)
-			if count != 0 {
+			if countDeleted() != 0 {
 				t.Errorf("the deleted pet was inserted again")
 			}
 		})
@@ -1083,9 +1088,7 @@ func TestUpdateFromMapLeavesLoadedAssociations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update failed, got error %v", err)
 	}
-	var count int64
-	DB.Unscoped().Model(&Pet{}).Where("id = ?", deleted).Count(&count)
-	if count != 1 {
+	if countDeleted() != 1 {
 		t.Errorf("Select(clause.Associations) didn't save the loaded pets")
 	}
 
