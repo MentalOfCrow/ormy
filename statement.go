@@ -289,8 +289,8 @@ func (stmt *Statement) AddConditions(exprs ...clause.Expression) {
 	if c, ok := stmt.Clauses["WHERE"]; ok {
 		if where, ok := c.Expression.(clause.Where); ok {
 			if len(where.Exprs) == 1 {
-				if or, ok := where.Exprs[0].(clause.OrConditions); ok {
-					// A lone Or(b) is the whole condition: b.
+				// A lone Or(b) is the whole condition: b. An Or with more members builds its own parentheses.
+				if or, ok := where.Exprs[0].(clause.OrConditions); ok && len(or.Exprs) == 1 {
 					c.Expression = clause.Where(or)
 					stmt.Clauses["WHERE"] = c
 				}

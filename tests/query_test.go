@@ -342,6 +342,43 @@ func TestFindInBatchesRejectsNonPositiveBatchSize(t *testing.T) {
 	}
 }
 
+func TestFindInBatchesWithOrConditions(t *testing.T) {
+	users := []User{
+		*GetUser("find_in_batches_or_a", Config{}),
+		*GetUser("find_in_batches_or_b", Config{}),
+		*GetUser("find_in_batches_or_c", Config{}),
+		*GetUser("find_in_batches_or_a", Config{}),
+		*GetUser("find_in_batches_or_b", Config{}),
+		*GetUser("find_in_batches_or_a", Config{}),
+	}
+	DB.Create(&users)
+
+	var (
+		results []User
+		ids     []uint
+	)
+	result := DB.Where("name = ?", "find_in_batches_or_a").Or("name = ?", "find_in_batches_or_b").FindInBatches(&results, 2, func(tx *ormy.DB, batch int) error {
+		if batch > len(users) {
+			return fmt.Errorf("batch %d: rows are read again", batch)
+		}
+		for _, user := range results {
+			ids = append(ids, user.ID)
+		}
+		return nil
+	})
+	if result.Error != nil || result.RowsAffected != 5 {
+		t.Fatalf("failed to batch find, got error %v, rows affected: %v", result.Error, result.RowsAffected)
+	}
+
+	var expected []uint
+	for _, user := range users {
+		if user.Name != "find_in_batches_or_c" {
+			expected = append(expected, user.ID)
+		}
+	}
+	AssertEqual(t, ids, expected)
+}
+
 func TestFindInBatchesWithOffsetLimit(t *testing.T) {
 	users := []User{
 		*GetUser("find_in_batches_with_offset_limit", Config{}),
@@ -1536,6 +1573,43 @@ func TestNotWithEmptyTypedListExcludesNullRows(t *testing.T) {
 	}
 }
 
+func TestNotGroupKeepsParenthesesOfStringOrMember(t *testing.T) {
+	type NotGroupItem struct {
+		ID   int
+		Code string
+		Qty  int
+		Flag bool
+	}
+
+	if err := DB.AutoMigrate(&NotGroupItem{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := DB.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+
+	items := []NotGroupItem{{Code: "a", Qty: 4}, {Code: "b", Qty: 2}, {Code: "z", Qty: 2}}
+	if err := tx.Create(&items).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// NOT (code = 'z' OR (flag = true OR qty = 4)) holds only for b.
+	var got []string
+	err := tx.Model(&NotGroupItem{}).
+		Where("id IN ?", []int{items[0].ID, items[1].ID, items[2].ID}).
+		Not(tx.Where("code", "z").Or("flag = ? OR qty = ?", true, 4)).
+		Order("id").
+		Pluck("code", &got).Error
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"b"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("codes = %v, want %v", got, want)
+	}
+}
+
 func TestRecordKeyLimitsWhereOrConditions(t *testing.T) {
 	type OrKeyItem struct {
 		ID        int
@@ -1587,6 +1661,12 @@ func TestRecordKeyLimitsWhereOrConditions(t *testing.T) {
 	res = tx.Unscoped().Where("qty = ?", 1).Or("qty = ?", 3).Delete(&OrKeyItem{ID: b.ID})
 	if res.Error != nil || res.RowsAffected != 0 {
 		t.Fatalf("Unscoped Delete: err = %v, rows = %d, want 0 rows", res.Error, res.RowsAffected)
+	}
+
+	// A lone Or with two members stays an OR: (qty = 1 OR qty = 3) AND id = a finds a.
+	or := clause.Or(clause.Eq{Column: "qty", Value: 1}, clause.Eq{Column: "qty", Value: 3})
+	if err := tx.Clauses(clause.Where{Exprs: []clause.Expression{or}}).First(&got, a.ID).Error; err != nil || got.ID != a.ID {
+		t.Fatalf("First after a lone two-member Or: err = %v, got ID %d, want %d", err, got.ID, a.ID)
 	}
 
 	// The record still limits the condition when it matches: only a is deleted.
