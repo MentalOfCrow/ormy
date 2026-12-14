@@ -201,6 +201,19 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 		batch        int
 	)
 
+	// Each batch after the first adds a primary key condition. Where(a).Or(b) builds "a OR b",
+	// so that condition would only bind to b ("a OR b AND id > ?"), and rows matching a would be
+	// read again in every batch. Group the existing conditions first: "(a OR b) AND id > ?".
+	if c, ok := tx.Statement.Clauses["WHERE"]; ok {
+		if where, ok := c.Expression.(clause.Where); ok && hasOrConditions(where.Exprs) {
+			grouped := tx.getInstance()
+			c.Expression = clause.Where{Exprs: []clause.Expression{clause.AndConditions(where)}}
+			grouped.Statement.Clauses["WHERE"] = c
+			tx = grouped.Session(&Session{})
+			queryDB = tx
+		}
+	}
+
 	// user specified offset or limit
 	var totalSize int
 	if c, ok := tx.Statement.Clauses["LIMIT"]; ok {
@@ -261,6 +274,15 @@ func (db *DB) FindInBatches(dest interface{}, batchSize int, fc func(tx *DB, bat
 
 	tx.RowsAffected = rowsAffected
 	return tx
+}
+
+func hasOrConditions(exprs []clause.Expression) bool {
+	for _, expr := range exprs {
+		if _, ok := expr.(clause.OrConditions); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (db *DB) assignInterfacesToValue(values ...interface{}) {
@@ -491,6 +513,10 @@ func (db *DB) Delete(value interface{}, conds ...interface{}) (tx *DB) {
 
 func (db *DB) Count(count *int64) (tx *DB) {
 	tx = db.getInstance()
+	// Apply the scopes now, as Execute would, so the Select, Order and Group they add are seen below.
+	for len(tx.Statement.scopes) > 0 {
+		tx = tx.executeScopes()
+	}
 	if tx.Statement.Model == nil {
 		tx.Statement.Model = tx.Statement.Dest
 		defer func() {
@@ -498,7 +524,7 @@ func (db *DB) Count(count *int64) (tx *DB) {
 		}()
 	}
 
-	if selectClause, ok := db.Statement.Clauses["SELECT"]; ok {
+	if selectClause, ok := tx.Statement.Clauses["SELECT"]; ok {
 		defer func() {
 			tx.Statement.Clauses["SELECT"] = selectClause
 		}()
@@ -532,8 +558,8 @@ func (db *DB) Count(count *int64) (tx *DB) {
 		tx.Statement.AddClause(clause.Select{Expression: expr})
 	}
 
-	if orderByClause, ok := db.Statement.Clauses["ORDER BY"]; ok {
-		if _, ok := db.Statement.Clauses["GROUP BY"]; !ok {
+	if orderByClause, ok := tx.Statement.Clauses["ORDER BY"]; ok {
+		if _, ok := tx.Statement.Clauses["GROUP BY"]; !ok {
 			delete(tx.Statement.Clauses, "ORDER BY")
 			defer func() {
 				tx.Statement.Clauses["ORDER BY"] = orderByClause
@@ -544,7 +570,7 @@ func (db *DB) Count(count *int64) (tx *DB) {
 	tx.Statement.Dest = count
 	tx = tx.callbacks.Query().Execute(tx)
 
-	if _, ok := db.Statement.Clauses["GROUP BY"]; ok || tx.RowsAffected != 1 {
+	if _, ok := tx.Statement.Clauses["GROUP BY"]; ok || tx.RowsAffected != 1 {
 		*count = tx.RowsAffected
 	}
 

@@ -184,11 +184,9 @@ func (not NotConditions) Build(builder Builder) {
 				negationBuilder.NegationBuild(builder)
 			} else {
 				builder.WriteString("NOT ")
-				e, wrapInParentheses := c.(Expr)
+				wrapInParentheses := hasAndOr(c)
 				if wrapInParentheses {
-					if wrapInParentheses = containsAndOr(e.SQL); wrapInParentheses {
-						builder.WriteByte('(')
-					}
+					_ = builder.WriteByte('(')
 				}
 
 				c.Build(builder)
@@ -236,6 +234,27 @@ func (not NotConditions) Build(builder Builder) {
 			builder.WriteByte(')')
 		}
 	}
+}
+
+// hasAndOr reports whether expr is SQL written as a string that contains AND or OR: an Expr or NamedExpr, alone or
+// as the only member of an AndConditions or OrConditions, which build it without parentheses. Written after NOT it
+// needs them, or NOT applies to its first part only.
+func hasAndOr(expr Expression) bool {
+	switch v := expr.(type) {
+	case OrConditions:
+		if len(v.Exprs) == 1 {
+			return hasAndOr(v.Exprs[0])
+		}
+	case AndConditions:
+		if len(v.Exprs) == 1 {
+			return hasAndOr(v.Exprs[0])
+		}
+	case Expr:
+		return containsAndOr(v.SQL)
+	case NamedExpr:
+		return containsAndOr(v.SQL)
+	}
+	return false
 }
 
 // containsAndOr reports whether sql has AND or OR as a word between two others, with any whitespace around it: a
