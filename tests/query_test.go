@@ -3,6 +3,7 @@ package tests_test
 import (
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -1606,6 +1607,79 @@ func TestNotGroupKeepsParenthesesOfStringOrMember(t *testing.T) {
 	}
 	if want := []string{"b"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("codes = %v, want %v", got, want)
+	}
+}
+
+func TestRecordKeyLimitsWhereOrConditions(t *testing.T) {
+	type OrKeyItem struct {
+		ID        int
+		Code      string
+		Qty       int
+		Name      string
+		DeletedAt ormy.DeletedAt
+	}
+
+	if err := DB.AutoMigrate(&OrKeyItem{}); err != nil {
+		t.Fatal(err)
+	}
+	tx := DB.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+
+	items := []OrKeyItem{{Code: "a", Qty: 1}, {Code: "b", Qty: 2}, {Code: "c", Qty: 3}}
+	if err := tx.Create(&items).Error; err != nil {
+		t.Fatal(err)
+	}
+	a, b := items[0], items[1]
+
+	// b has qty 2, so neither branch holds for it.
+	var got OrKeyItem
+	if err := tx.Where("qty = ?", 1).Or("qty = ?", 3).First(&got, b.ID).Error; !errors.Is(err, ormy.ErrRecordNotFound) {
+		t.Fatalf("First: err = %v, got ID %d, want ErrRecordNotFound", err, got.ID)
+	}
+	var found []OrKeyItem
+	if err := tx.Where("qty = ?", 1).Or("qty = ?", 3).Find(&found, "code = ?", "b").Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("Find with an inline condition found %d rows, want 0", len(found))
+	}
+	if err := tx.Model(&OrKeyItem{}).Or("qty = ?", 2).First(&got, a.ID).Error; !errors.Is(err, ormy.ErrRecordNotFound) {
+		t.Fatalf("First after a lone Or: err = %v, got ID %d, want ErrRecordNotFound", err, got.ID)
+	}
+
+	res := tx.Unscoped().Model(&OrKeyItem{ID: b.ID}).Where("qty = ?", 1).Or("qty = ?", 3).Update("name", "x")
+	if res.Error != nil || res.RowsAffected != 0 {
+		t.Fatalf("Update: err = %v, rows = %d, want 0 rows", res.Error, res.RowsAffected)
+	}
+	res = tx.Where("qty = ?", 1).Or("qty = ?", 3).Delete(&OrKeyItem{ID: b.ID})
+	if res.Error != nil || res.RowsAffected != 0 {
+		t.Fatalf("Delete: err = %v, rows = %d, want 0 rows", res.Error, res.RowsAffected)
+	}
+	res = tx.Unscoped().Where("qty = ?", 1).Or("qty = ?", 3).Delete(&OrKeyItem{ID: b.ID})
+	if res.Error != nil || res.RowsAffected != 0 {
+		t.Fatalf("Unscoped Delete: err = %v, rows = %d, want 0 rows", res.Error, res.RowsAffected)
+	}
+
+	// A lone Or with two members stays an OR: (qty = 1 OR qty = 3) AND id = a finds a.
+	or := clause.Or(clause.Eq{Column: "qty", Value: 1}, clause.Eq{Column: "qty", Value: 3})
+	if err := tx.Clauses(clause.Where{Exprs: []clause.Expression{or}}).First(&got, a.ID).Error; err != nil || got.ID != a.ID {
+		t.Fatalf("First after a lone two-member Or: err = %v, got ID %d, want %d", err, got.ID, a.ID)
+	}
+
+	// The record still limits the condition when it matches: only a is deleted.
+	res = tx.Where("qty = ?", 1).Or("qty = ?", 3).Delete(&OrKeyItem{ID: a.ID})
+	if res.Error != nil || res.RowsAffected != 1 {
+		t.Fatalf("Delete a: err = %v, rows = %d, want 1 row", res.Error, res.RowsAffected)
+	}
+	var left []string
+	if err := tx.Model(&OrKeyItem{}).Order("id").Pluck("code", &left).Error; err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"b", "c"}; !reflect.DeepEqual(left, want) {
+		t.Fatalf("codes left = %v, want %v", left, want)
 	}
 }
 
