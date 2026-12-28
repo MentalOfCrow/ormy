@@ -132,6 +132,34 @@ var callbackTypes = []callbackType{
 	callbackTypeAfterFind,
 }
 
+// hookMethod returns the model's method for a hook, or the zero Value if it has none.
+//
+// Every name must stay a constant: when a program can reach a MethodByName call with a variable
+// name, the Go linker keeps all exported methods of all reachable types.
+func hookMethod(model reflect.Value, hook callbackType) reflect.Value {
+	switch hook {
+	case callbackTypeBeforeCreate:
+		return model.MethodByName(string(callbackTypeBeforeCreate))
+	case callbackTypeAfterCreate:
+		return model.MethodByName(string(callbackTypeAfterCreate))
+	case callbackTypeBeforeUpdate:
+		return model.MethodByName(string(callbackTypeBeforeUpdate))
+	case callbackTypeAfterUpdate:
+		return model.MethodByName(string(callbackTypeAfterUpdate))
+	case callbackTypeBeforeSave:
+		return model.MethodByName(string(callbackTypeBeforeSave))
+	case callbackTypeAfterSave:
+		return model.MethodByName(string(callbackTypeAfterSave))
+	case callbackTypeBeforeDelete:
+		return model.MethodByName(string(callbackTypeBeforeDelete))
+	case callbackTypeAfterDelete:
+		return model.MethodByName(string(callbackTypeAfterDelete))
+	case callbackTypeAfterFind:
+		return model.MethodByName(string(callbackTypeAfterFind))
+	}
+	return reflect.Value{}
+}
+
 // Parse get data type from dialector
 func Parse(dest interface{}, cacheStore *sync.Map, namer Namer) (*Schema, error) {
 	return ParseWithSpecialTableName(dest, cacheStore, namer, "")
@@ -366,7 +394,7 @@ func ParseWithSpecialTableName(dest interface{}, cacheStore *sync.Map, namer Nam
 	}()
 
 	for _, cbName := range callbackTypes {
-		if methodValue := modelValue.MethodByName(string(cbName)); methodValue.IsValid() {
+		if methodValue := hookMethod(modelValue, cbName); methodValue.IsValid() {
 			switch methodValue.Type().String() {
 			case "func(*ormy.DB) error":
 				expectedPkgPath := path.Dir(reflect.TypeOf(schema).Elem().PkgPath())
