@@ -290,3 +290,36 @@ func TestDeleteReturning(t *testing.T) {
 		t.Errorf("failed to delete data, current count %v", count)
 	}
 }
+
+func TestDeleteWithPartialMapKey(t *testing.T) {
+	type MapTranslation struct {
+		ItemID    uint   `gorm:"primaryKey;autoIncrement:false"`
+		Locale    string `gorm:"primaryKey;size:16;column:lang"`
+		DeletedAt ormy.DeletedAt
+	}
+	m := DB.Migrator()
+	if err := m.DropTable(&MapTranslation{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DB.AutoMigrate(&MapTranslation{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []MapTranslation{{ItemID: 1}, {ItemID: 1, Locale: "en"}}
+	if err := DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, db := range []*ormy.DB{DB, DB.Unscoped()} {
+		for _, key := range []map[string]any{{"ItemID": 1}, {"lang": "en"}} {
+			// Ignoring an incomplete key would leave only the broader WHERE.
+			result := db.Session(&ormy.Session{}).Model(&MapTranslation{}).Where("item_id = ?", 1).Delete(&key)
+			if !errors.Is(result.Error, ormy.ErrMissingWhereClause) || result.RowsAffected != 0 {
+				t.Errorf("partial key %v: got %v, affected %d rows", key, result.Error, result.RowsAffected)
+			}
+		}
+	}
+	var count int64
+	if err := DB.Model(&MapTranslation{}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("expected both rows to remain, got %d: %v", count, err)
+	}
+}

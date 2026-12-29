@@ -55,7 +55,9 @@ func TestGetIdentityFieldValuesMapFromMap(t *testing.T) {
 		{"field names", map[string]interface{}{"ID": uint(1), "Locale": "en"}, []*Field{id, locale}, [][]interface{}{{uint(1), "en"}}},
 		{"pointer", &map[string]interface{}{"ID": uint(1)}, []*Field{id}, [][]interface{}{{uint(1)}}},
 		{"zero value under the column name", map[string]uint{"id": 0}, []*Field{id}, [][]interface{}{{uint(0)}}},
-		{"one of two keys", map[string]interface{}{"ID": uint(1)}, []*Field{id, locale}, [][]interface{}{{uint(1), ""}}},
+		{"one of two keys", map[string]interface{}{"ID": uint(1)}, []*Field{id, locale}, nil},
+		{"explicit empty component", map[string]any{"ID": uint(1), "lang": ""}, []*Field{id, locale}, [][]interface{}{{uint(1), ""}}},
+		{"non-string key", map[int]int{1: 1}, []*Field{id}, nil},
 		{"no key", map[string]interface{}{"name": "x"}, []*Field{id, locale}, nil},
 	}
 

@@ -120,28 +120,21 @@ func GetIdentityFieldValuesMap(ctx context.Context, reflectValue reflect.Value, 
 
 	switch reflectValue.Kind() {
 	case reflect.Map:
-		results = [][]interface{}{make([]interface{}, len(fields))}
-		for idx, field := range fields {
-			mapValue := reflectValue.MapIndex(reflect.ValueOf(field.DBName))
-			if !mapValue.IsValid() || mapValue.IsZero() {
-				if byName := reflectValue.MapIndex(reflect.ValueOf(field.Name)); byName.IsValid() {
-					mapValue = byName
-				}
-			}
-
-			if mapValue.IsValid() {
-				results[0][idx] = mapValue.Interface()
-				notZero = true
-			} else {
-				// like an unset field of a struct
-				results[0][idx] = reflect.Zero(field.FieldType).Interface()
-			}
-		}
-
-		if !notZero {
+		if len(fields) == 0 || !reflect.TypeFor[string]().AssignableTo(reflectValue.Type().Key()) {
 			return nil, nil
 		}
-
+		results = [][]interface{}{make([]interface{}, len(fields))}
+		for idx, field := range fields {
+			value := reflectValue.MapIndex(reflect.ValueOf(field.DBName))
+			if !value.IsValid() {
+				value = reflectValue.MapIndex(reflect.ValueOf(field.Name))
+			}
+			// Missing components must not match records with explicit zero values.
+			if !value.IsValid() {
+				return nil, nil
+			}
+			results[0][idx] = value.Interface()
+		}
 		dataResults[utils.ToStringKey(results[0]...)] = []reflect.Value{reflectValue}
 	case reflect.Struct:
 		results = [][]interface{}{make([]interface{}, len(fields))}
