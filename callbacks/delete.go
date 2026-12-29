@@ -12,7 +12,14 @@ import (
 )
 
 func BeforeDelete(db *ormy.DB) {
-	if db.Error == nil && db.Statement.Schema != nil && !db.Statement.SkipHooks && db.Statement.Schema.BeforeDelete {
+	if db.Error != nil || db.Statement.Schema == nil {
+		return
+	}
+	if db.Statement.ReflectValue.Kind() == reflect.Map && !validDeleteMap(db.Statement) {
+		db.AddError(ormy.ErrMissingWhereClause)
+		return
+	}
+	if !db.Statement.SkipHooks && db.Statement.Schema.BeforeDelete {
 		callMethod(db, func(value interface{}, tx *ormy.DB) bool {
 			if i, ok := value.(BeforeDeleteInterface); ok {
 				db.AddError(i.BeforeDelete(tx))
@@ -22,6 +29,22 @@ func BeforeDelete(db *ormy.DB) {
 			return false
 		})
 	}
+}
+
+// Reject partial keys before deleting associations. Dropping a partial key
+// would let an existing WHERE clause delete more rows than intended.
+func validDeleteMap(stmt *ormy.Statement) bool {
+	record := stmt.ReflectValue
+	if !reflect.TypeFor[string]().AssignableTo(record.Type().Key()) {
+		return false
+	}
+	present := 0
+	for _, field := range stmt.Schema.PrimaryFields {
+		if record.MapIndex(reflect.ValueOf(field.DBName)).IsValid() || record.MapIndex(reflect.ValueOf(field.Name)).IsValid() {
+			present++
+		}
+	}
+	return present == 0 || present == len(stmt.Schema.PrimaryFields)
 }
 
 func DeleteBeforeAssociations(db *ormy.DB) {

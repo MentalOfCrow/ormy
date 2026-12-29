@@ -58,6 +58,40 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestDeleteWithMap(t *testing.T) {
+	users := []User{*GetUser("delete_map", Config{}), *GetUser("delete_map", Config{}), *GetUser("delete_map", Config{})}
+	if err := DB.Create(&users).Error; err != nil {
+		t.Fatalf("errors happened when create: %v", err)
+	}
+
+	countUsers := func() (count int64) {
+		if err := DB.Model(&User{}).Where("name = ?", "delete_map").Count(&count).Error; err != nil {
+			t.Fatalf("errors happened when count: %v", err)
+		}
+		return count
+	}
+
+	for idx, value := range []map[string]interface{}{{"id": users[0].ID}, {"ID": users[1].ID}} {
+		if res := DB.Model(&User{}).Delete(&value); res.Error != nil || res.RowsAffected != 1 {
+			t.Errorf("errors happened when delete with %v: %v, affected: %v", value, res.Error, res.RowsAffected)
+		}
+		if count := countUsers(); count != int64(len(users)-idx-1) {
+			t.Errorf("unexpected users count after delete with %v: %v", value, count)
+		}
+	}
+
+	value := map[string]interface{}{"name": "delete_map"}
+	if err := DB.Model(&User{}).Delete(&value).Error; !errors.Is(err, ormy.ErrMissingWhereClause) {
+		t.Errorf("should returns missing where clause error, but got %v", err)
+	}
+	if err := DB.Unscoped().Model(&User{}).Delete(&value).Error; !errors.Is(err, ormy.ErrMissingWhereClause) {
+		t.Errorf("should returns missing where clause error, but got %v", err)
+	}
+	if count := countUsers(); count != 1 {
+		t.Errorf("a map without the primary key should not delete anything, users left: %v", count)
+	}
+}
+
 func TestDeleteWithTable(t *testing.T) {
 	type UserWithDelete struct {
 		ormy.Model
@@ -254,5 +288,38 @@ func TestDeleteReturning(t *testing.T) {
 	DB.Model(&Company{}).Where("name IN ?", []string{companies[0].Name, companies[1].Name, companies[2].Name}).Count(&count)
 	if count != 1 {
 		t.Errorf("failed to delete data, current count %v", count)
+	}
+}
+
+func TestDeleteWithPartialMapKey(t *testing.T) {
+	type MapTranslation struct {
+		ItemID    uint   `gorm:"primaryKey;autoIncrement:false"`
+		Locale    string `gorm:"primaryKey;size:16;column:lang"`
+		DeletedAt ormy.DeletedAt
+	}
+	m := DB.Migrator()
+	if err := m.DropTable(&MapTranslation{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DB.AutoMigrate(&MapTranslation{}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []MapTranslation{{ItemID: 1}, {ItemID: 1, Locale: "en"}}
+	if err := DB.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, db := range []*ormy.DB{DB, DB.Unscoped()} {
+		for _, key := range []map[string]any{{"ItemID": 1}, {"lang": "en"}} {
+			// Ignoring an incomplete key would leave only the broader WHERE.
+			result := db.Session(&ormy.Session{}).Model(&MapTranslation{}).Where("item_id = ?", 1).Delete(&key)
+			if !errors.Is(result.Error, ormy.ErrMissingWhereClause) || result.RowsAffected != 0 {
+				t.Errorf("partial key %v: got %v, affected %d rows", key, result.Error, result.RowsAffected)
+			}
+		}
+	}
+	var count int64
+	if err := DB.Model(&MapTranslation{}).Count(&count).Error; err != nil || count != 2 {
+		t.Fatalf("expected both rows to remain, got %d: %v", count, err)
 	}
 }
